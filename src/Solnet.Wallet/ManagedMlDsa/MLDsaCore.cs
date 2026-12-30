@@ -126,19 +126,20 @@ internal static class MLDsaCore
         // reaches a wire. The domain prefix keeps it from ever coinciding with a real message
         // a caller signs with the same key.
         Span<byte> message = stackalloc byte[32];
-        DerivePctMessage(xi, message);
-
-        // rnd = 0³² — the round trip is deterministic, so it cannot fail intermittently.
         Span<byte> rnd = stackalloc byte[MLDsaParams.SignSeedBytes];
         rnd.Clear();
-
         byte[] signature = new byte[p.SignatureBytes];
-        Sign(p, sk, ReadOnlySpan<byte>.Empty, message, rnd, signature);
-        bool consistent = Verify(p, pk, ReadOnlySpan<byte>.Empty, message, signature);
-
-        if (!consistent)
+        try
         {
-            throw new OS.CryptographicException("ML-DSA key generation failed the pairwise consistency test.");
+            DerivePctMessage(xi, message);
+            Sign(p, sk, ReadOnlySpan<byte>.Empty, message, rnd, signature);
+            if (!Verify(p, pk, ReadOnlySpan<byte>.Empty, message, signature))
+                throw new OS.CryptographicException("ML-DSA key generation failed the pairwise consistency test.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(message);
+            CryptographicOperations.ZeroMemory(signature);
         }
     }
 

@@ -115,17 +115,22 @@ internal static class PolyVec
     public static void MatrixPointwiseMontgomery(int[][] r, int[][][] matrix, int[][] vec)
     {
         var t = new int[MLDsaParams.N];
-        for (int i = 0; i < matrix.Length; i++)
+        try
         {
-            Array.Clear(r[i], 0, MLDsaParams.N);
-            for (int j = 0; j < vec.Length; j++)
+            for (int i = 0; i < matrix.Length; i++)
             {
-                Poly.PointwiseMontgomery(t, matrix[i][j], vec[j]);
-                Poly.Add(r[i], r[i], t);
+                Array.Clear(r[i], 0, MLDsaParams.N);
+                for (int j = 0; j < vec.Length; j++)
+                {
+                    Poly.PointwiseMontgomery(t, matrix[i][j], vec[j]);
+                    Poly.Add(r[i], r[i], t);
+                }
             }
         }
-
-        MLDsaCore.Zero(t);
+        finally
+        {
+            MLDsaCore.Zero(t);
+        }
     }
 
     /// <summary>

@@ -16,11 +16,13 @@ Solnet uses [Microsoft's .NET 10 MLDsa API](https://learn.microsoft.com/en-us/do
 - `MlDsa44Account.IsNativeSupported` reports the platform capability. See [Microsoft's platform matrix](https://learn.microsoft.com/en-us/dotnet/standard/security/cross-platform-cryptography#ml-dsa).
 - `account.IsManaged` identifies the implementation selected when that account was created. Invalid signatures and errors from the native provider never trigger a retry with another implementation.
 
-To test the managed path on a native-capable machine, set this process-wide switch at startup, before creating accounts or verifying signatures.
+Choose the signing provider when creating each account. The original constructor uses `MlDsa44Provider.Automatic`. Use `NativeOnly` to require platform support or `Managed` to exercise the managed path explicitly.
 
 ```csharp
-AppContext.SetSwitch("Solnet.Wallet.UseManagedMlDsa", true);
+using var payer = new MlDsa44Account(MlDsa44Provider.NativeOnly, walletSeed);
 ```
+
+`NativeOnly` throws `PlatformNotSupportedException` if the runtime lacks native support. The same policy can be passed first to `FromPrivateSeed`. For independent verification, use `tx.VerifySignatures(MlDsa44Provider.NativeOnly)` on a `VersionedTransaction`. The signing provider is fixed for the lifetime of the key. There is no process-wide override.
 
 Solnet maintains the [source port](../../src/Solnet.Wallet/ManagedMlDsa/README.md) in the wallet project under the original MIT license. Signing takes place locally. **The managed port is experimental and has not been independently audited.** Interoperability tests do not establish side-channel resistance, FIPS module certification or support for every .NET target. The Edgenet transfer above used the native provider.
 
@@ -96,6 +98,10 @@ byte[] roundTrip = tx.Serialize();
 `Transaction.Deserialize` and `VersionedTransaction.Deserialize` accept wire bytes or a base64 string and detect V2 automatically. The general reader accepts up to 12,288 bytes for interoperability. Use `DeserializeV2` with a specific limit to enforce a smaller profile. Parsing checks framing and preserves invalid or placeholder signatures for inspection. Call `VerifySignatures()` separately and review the message contents before approving a transaction.
 
 For an offline workflow, populate a transaction from `Message.VersionedMessage.Deserialize(builder.CompileMessage())` using `VersionedTransaction.Populate`. Set `MaxV2TransactionSize` if needed. Reserve each absent signer's slot with `AddTypedSignature` using its address and a zero-filled signature of the correct length. ML-DSA slots also require the scheme, public verification key and bump. Then call `PartialSignV2` with the available signers. Each participant can deserialize the result and replace their own slot. Verify all signatures before submission.
+
+Treat a signer reference as permission to sign. Keep it in a trusted component and expose only public addresses to code that prepares transactions. A C# access modifier cannot isolate untrusted code in the same process. For that requirement, use a separate signing service or hardware wallet that enforces its own approval policy.
+
+Review the full message, including payer, recipients, amounts, programs and fee settings, before signing. `BuildV2` and `PartialSignV2` check signer metadata and retained signatures before requesting signatures. Only partial signing accepts all-zero placeholders. Invalid results or a changed message prevent Solnet from saving the new signatures. These checks cannot undo an external wallet operation. Keep transactions exclusive to one caller during signing.
 
 External signers can implement `ITransactionSigner`. Sign the entire message including the version byte. ML-DSA-44 uses pure FIPS 204 with the signer's 32-byte Solana address as context. Solnet checks the supplied key and bump against the message address during verification.
 

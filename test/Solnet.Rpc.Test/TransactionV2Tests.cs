@@ -101,15 +101,93 @@ public class TransactionV2Tests
     {
         private readonly Account _account = new();
         public PublicKey PublicKey => _account.PublicKey;
-        public SignatureScheme Scheme => SignatureScheme.Ed25519;
+        public SignatureScheme Scheme { get; init; } = SignatureScheme.Ed25519;
+        public Func<byte[], byte[]> Callback { get; init; }
+        public Action BeforeSign { get; init; }
         public byte Bump => 0;
         public byte[] SigningKey => PublicKey.KeyBytes;
         public int Calls { get; private set; }
         public byte[] Sign(byte[] message)
         {
             Calls++;
-            return _account.Sign(message);
+            BeforeSign?.Invoke();
+            return Callback == null ? _account.Sign(message) : Callback(message);
         }
+    }
+
+    [TestMethod]
+    public void InvalidSecondSignerCannotPromptTheFirst()
+    {
+        var payer = new CountingSigner();
+        var invalid = new CountingSigner { Scheme = SignatureScheme.MlDsa44 };
+        var builder = Transfer(payer.PublicKey, invalid.PublicKey);
+        Assert.Throws<FormatException>(() => builder.BuildV2(payer, invalid));
+        Assert.AreEqual(0, payer.Calls);
+        Assert.AreEqual(0, invalid.Calls);
+    }
+
+    [TestMethod]
+    public void RejectedSignatureDoesNotReplaceExistingSlots()
+    {
+        var payer = new CountingSigner { Callback = _ => new byte[64] };
+        var message = Transfer(payer.PublicKey, payer.PublicKey).CompileMessage();
+        var tx = VersionedTransaction.Populate(Message.VersionedMessage.Deserialize(message));
+        var original = new byte[64];
+        tx.AddTypedSignature(new SignaturePubKeyPair { PublicKey = payer.PublicKey, Signature = original });
+        original[0] = 1;
+        var before = tx.Signatures;
+        Assert.Throws<InvalidOperationException>(() => tx.PartialSignV2(payer));
+        Assert.AreSame(before, tx.Signatures);
+        Assert.AreEqual((byte)0, tx.Signatures[0].Signature[0]);
+    }
+
+    [TestMethod]
+    public void RejectChangesDuringWalletCallback()
+    {
+        VersionedTransaction tx = null;
+        var payer = new CountingSigner { BeforeSign = () => tx.Instructions[0].Data[0] ^= 1 };
+        var bytes = Transfer(payer.PublicKey, payer.PublicKey).CompileMessage();
+        tx = VersionedTransaction.Populate(Message.VersionedMessage.Deserialize(bytes));
+        Assert.Throws<InvalidOperationException>(() => tx.BuildV2(payer));
+        Assert.AreEqual(0, tx.Signatures.Count);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void RejectMismatchedStoredMlDsaKeyBeforeSigning(bool placeholder)
+    {
+        var payer = new CountingSigner();
+        using var source = new MlDsa44Account(new byte[32]);
+        var bytes = Transfer(payer.PublicKey, source.PublicKey).CompileMessage();
+        var tx = VersionedTransaction.Populate(Message.VersionedMessage.Deserialize(bytes));
+        tx.AddTypedSignature(new SignaturePubKeyPair
+        {
+            PublicKey = source.PublicKey, Scheme = source.Scheme, Bump = source.Bump,
+            SigningKey = source.SigningKey,
+            Signature = placeholder ? new byte[MlDsa44Account.SignatureLength] : source.Sign(bytes)
+        });
+        tx.Signatures.Single().SigningKey[0] ^= 1;
+        if (placeholder)
+            Assert.Throws<FormatException>(() => tx.PartialSignV2(payer));
+        else
+            Assert.Throws<InvalidOperationException>(() => tx.PartialSignV2(payer));
+        Assert.AreEqual(0, payer.Calls);
+    }
+
+    [TestMethod]
+    public void IncompleteBuildRejectsPlaceholderBeforeSigning()
+    {
+        var payer = new CountingSigner();
+        Account source = new();
+        var bytes = Transfer(payer.PublicKey, source.PublicKey).CompileMessage();
+        var tx = VersionedTransaction.Populate(Message.VersionedMessage.Deserialize(bytes));
+        tx.AddTypedSignature(new SignaturePubKeyPair { PublicKey = source.PublicKey, Signature = new byte[64] });
+        Assert.Throws<InvalidOperationException>(() => tx.BuildV2(payer));
+        Assert.AreEqual(0, payer.Calls);
+        tx.PartialSignV2(payer);
+        Assert.AreEqual(1, payer.Calls);
+        Assert.IsTrue(Transaction.Deserialize(tx.BuildV2(source)).VerifySignatures());
     }
 
     [TestMethod]
@@ -197,25 +275,17 @@ public class TransactionV2Tests
     }
 
     [TestMethod]
-    [DoNotParallelize]
     public void ManagedProviderVerifiesPublishedVectorsAndRoundTripsMixedTransfers()
     {
-        const string option = "Solnet.Wallet.UseManagedMlDsa";
-        AppContext.TryGetSwitch(option, out bool previous);
-        AppContext.SetSwitch(option, true);
-        try
-        {
-            using var account = new MlDsa44Account(new byte[32]);
-            Assert.IsTrue(account.IsManaged);
-            foreach (var v in Vectors())
-                Assert.AreEqual(v[1] == "verify", Transaction.Deserialize(v[2]).VerifySignatures(), v[0]);
-            var ed = new Account();
-            var bytes = Transfer(account.PublicKey, ed.PublicKey).BuildV2(ed, account);
-            var tx = Transaction.Deserialize(bytes);
-            Assert.IsTrue(tx.VerifySignatures());
-            CollectionAssert.AreEqual(bytes, tx.Serialize());
-        }
-        finally { AppContext.SetSwitch(option, previous); }
+        using var account = new MlDsa44Account(MlDsa44Provider.Managed, new byte[32]);
+        Assert.IsTrue(account.IsManaged);
+        foreach (var v in Vectors())
+            Assert.AreEqual(v[1] == "verify", VersionedTransaction.Deserialize(v[2]).VerifySignatures(MlDsa44Provider.Managed), v[0]);
+        var ed = new Account();
+        var bytes = Transfer(account.PublicKey, ed.PublicKey).BuildV2(ed, account);
+        var tx = VersionedTransaction.Deserialize(bytes);
+        Assert.IsTrue(tx.VerifySignatures(MlDsa44Provider.Managed));
+        CollectionAssert.AreEqual(bytes, tx.Serialize());
     }
 
     [TestMethod]

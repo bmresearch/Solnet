@@ -8,11 +8,8 @@ using Solnet.Wallet.ManagedMlDsa;
 namespace Solnet.Wallet.Test;
 
 [TestClass]
-[DoNotParallelize]
 public class ManagedMlDsa44Tests
 {
-    private const string Switch = "Solnet.Wallet.UseManagedMlDsa";
-
     // NIST ACVP-Server 3adf0837732eab0f801b387692b2db2166687208
     // gen-val/json-files/ML-DSA-{keyGen,sigGen,sigVer}-FIPS204/internalProjection.json
     // Public test material only. Pure external interface, no prehash.
@@ -62,38 +59,52 @@ public class ManagedMlDsa44Tests
     [TestMethod]
     public void ManagedAndNativeKeysAndContextsAgree()
     {
-        AppContext.TryGetSwitch(Switch, out bool previous);
-        try
+        byte[] seed = RandomNumberGenerator.GetBytes(32);
+        using var managed = MlDsa44Account.FromPrivateSeed(MlDsa44Provider.Managed, seed);
+        using var automatic = MlDsa44Account.FromPrivateSeed(seed);
+        Assert.IsTrue(managed.IsManaged);
+        Assert.AreEqual(!MLDsa.IsSupported, automatic.IsManaged);
+        var key = managed.SigningKey;
+        var address = managed.PublicKey;
+        var message = RandomNumberGenerator.GetBytes(256);
+        var signature = managed.Sign(message);
+        Assert.IsTrue(MlDsa44Account.Verify(address, key, managed.Bump, message, signature, MlDsa44Provider.Managed));
+        Assert.IsFalse(MlDsa44Account.Verify(address, key, managed.Bump, [], signature, MlDsa44Provider.Managed));
+        Assert.IsFalse(MlDsa44Account.Verify(address, key, managed.Bump, message, signature[..^1]));
+
+        if (MLDsa.IsSupported)
         {
-            AppContext.SetSwitch(Switch, true);
-            byte[] seed = RandomNumberGenerator.GetBytes(32);
-            using var managed = MlDsa44Account.FromPrivateSeed(seed);
-            Assert.IsTrue(managed.IsManaged);
-            var key = managed.SigningKey;
-            var address = managed.PublicKey;
-            var message = RandomNumberGenerator.GetBytes(256);
-            var signature = managed.Sign(message);
-            Assert.IsTrue(MlDsa44Account.Verify(address, key, managed.Bump, message, signature));
-            Assert.IsFalse(MlDsa44Account.Verify(address, key, managed.Bump, [], signature));
-            Assert.IsFalse(MlDsa44Account.Verify(address, key, managed.Bump, message, signature[..^1]));
-
-            if (MLDsa.IsSupported)
-            {
-                AppContext.SetSwitch(Switch, false);
-                using var native = MlDsa44Account.FromPrivateSeed(seed);
-                Assert.IsFalse(native.IsManaged);
-                CollectionAssert.AreEqual(key, native.SigningKey);
-                Assert.AreEqual(address.Key, native.PublicKey.Key);
-                Assert.IsTrue(MlDsa44Account.Verify(address, key, native.Bump, message, signature));
-                var other = native.Sign(message);
-                AppContext.SetSwitch(Switch, true);
-                Assert.IsTrue(MlDsa44Account.Verify(address, key, managed.Bump, message, other));
-            }
-
-            managed.Dispose();
-            Assert.Throws<ObjectDisposedException>(() => managed.Sign(message));
-            Assert.Throws<ObjectDisposedException>(() => _ = managed.SigningKey);
+            using var native = MlDsa44Account.FromPrivateSeed(MlDsa44Provider.NativeOnly, seed);
+            Assert.IsFalse(native.IsManaged);
+            CollectionAssert.AreEqual(key, native.SigningKey);
+            Assert.AreEqual(address.Key, native.PublicKey.Key);
+            Assert.IsTrue(MlDsa44Account.Verify(address, key, native.Bump, message, signature, MlDsa44Provider.NativeOnly));
+            Assert.IsTrue(MlDsa44Account.Verify(address, key, managed.Bump, message, native.Sign(message), MlDsa44Provider.Managed));
         }
-        finally { AppContext.SetSwitch(Switch, previous); }
+        else
+        {
+            Assert.Throws<PlatformNotSupportedException>(() => new MlDsa44Account(MlDsa44Provider.NativeOnly, seed));
+            Assert.Throws<PlatformNotSupportedException>(() =>
+                MlDsa44Account.Verify(address, key, managed.Bump, message, signature, MlDsa44Provider.NativeOnly));
+        }
+
+        managed.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => managed.Sign(message));
+        Assert.Throws<ObjectDisposedException>(() => _ = managed.SigningKey);
+    }
+
+    [TestMethod]
+    public void ManagedAccountKeepsItsOwnPublicKeyAndAddress()
+    {
+        byte[] seed = RandomNumberGenerator.GetBytes(32);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MlDsa44Account((MlDsa44Provider)99, seed));
+        using var signer = new MlDsa44Account(MlDsa44Provider.Managed, seed);
+        byte[] key = signer.SigningKey;
+        var address = signer.PublicKey;
+        signer.SigningKey[0] ^= 1;
+        signer.PublicKey.KeyBytes[0] ^= 1;
+        CollectionAssert.AreEqual(key, signer.SigningKey);
+        Assert.AreEqual(address.Key, signer.PublicKey.Key);
+        Assert.Throws<ArgumentNullException>(() => signer.Sign(null));
     }
 }

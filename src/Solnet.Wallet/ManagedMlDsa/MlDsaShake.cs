@@ -70,26 +70,32 @@ internal sealed class MlDsaShake : IDisposable
         Span<ulong> a = _lanes;
         Span<ulong> b = stackalloc ulong[25];
         Span<ulong> parity = stackalloc ulong[5];
-        foreach (ulong rc in constants)
+        try
         {
-            for (int x = 0; x < 5; x++)
-                parity[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
-            for (int x = 0; x < 5; x++)
+            foreach (ulong rc in constants)
             {
-                ulong delta = parity[(x + 4) % 5] ^ BitOperations.RotateLeft(parity[(x + 1) % 5], 1);
-                for (int y = 0; y < 5; y++)
-                {
-                    int i = x + 5 * y;
-                    b[y + 5 * ((2 * x + 3 * y) % 5)] = BitOperations.RotateLeft(a[i] ^ delta, rotations[i]);
-                }
-            }
-            for (int row = 0; row < 25; row += 5)
                 for (int x = 0; x < 5; x++)
-                    a[row + x] = b[row + x] ^ (~b[row + (x + 1) % 5] & b[row + (x + 2) % 5]);
-            a[0] ^= rc;
+                    parity[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
+                for (int x = 0; x < 5; x++)
+                {
+                    ulong delta = parity[(x + 4) % 5] ^ BitOperations.RotateLeft(parity[(x + 1) % 5], 1);
+                    for (int y = 0; y < 5; y++)
+                    {
+                        int i = x + 5 * y;
+                        b[y + 5 * ((2 * x + 3 * y) % 5)] = BitOperations.RotateLeft(a[i] ^ delta, rotations[i]);
+                    }
+                }
+                for (int row = 0; row < 25; row += 5)
+                    for (int x = 0; x < 5; x++)
+                        a[row + x] = b[row + x] ^ (~b[row + (x + 1) % 5] & b[row + (x + 2) % 5]);
+                a[0] ^= rc;
+            }
         }
-        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(b));
-        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(parity));
+        finally
+        {
+            CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(b));
+            CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(parity));
+        }
     }
 
     public void Dispose() => CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_lanes.AsSpan()));

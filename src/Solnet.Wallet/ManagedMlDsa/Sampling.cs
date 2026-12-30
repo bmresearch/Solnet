@@ -107,23 +107,28 @@ internal static class Sampling
         int count = 0;
         Span<byte> buf = stackalloc byte[136];
 
-        while (count < MLDsaParams.N)
+        try
         {
-            xof.Squeeze(buf);
-            for (int i = 0; i < buf.Length && count < MLDsaParams.N; i++)
+            while (count < MLDsaParams.N)
             {
-                int z0 = buf[i] & 0x0F;
-                int z1 = buf[i] >> 4;
-
-                count = TryAcceptEta(z0, eta, coeffs, count);
-                if (count < MLDsaParams.N)
+                xof.Squeeze(buf);
+                for (int i = 0; i < buf.Length && count < MLDsaParams.N; i++)
                 {
-                    count = TryAcceptEta(z1, eta, coeffs, count);
+                    int z0 = buf[i] & 0x0F;
+                    int z1 = buf[i] >> 4;
+
+                    count = TryAcceptEta(z0, eta, coeffs, count);
+                    if (count < MLDsaParams.N)
+                    {
+                        count = TryAcceptEta(z1, eta, coeffs, count);
+                    }
                 }
             }
         }
-
-        CryptographicOperations.ZeroMemory(buf);
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buf);
+        }
     }
 
     /// <summary>
@@ -140,21 +145,26 @@ internal static class Sampling
         byte[] v = new byte[bytes];
         Span<byte> n = stackalloc byte[2];
 
-        for (int r = 0; r < p.L; r++)
+        try
         {
-            int nonce = kappa + r;
-            n[0] = (byte)nonce;
-            n[1] = (byte)(nonce >> 8);
+            for (int r = 0; r < p.L; r++)
+            {
+                int nonce = kappa + r;
+                n[0] = (byte)nonce;
+                n[1] = (byte)(nonce >> 8);
 
-            using var xof = new MlDsaShake();
-            xof.Absorb(rhoDoublePrime);
-            xof.Absorb(n);
-            xof.Squeeze(v);
+                using var xof = new MlDsaShake();
+                xof.Absorb(rhoDoublePrime);
+                xof.Absorb(n);
+                xof.Squeeze(v);
 
-            Encode.BitUnpackSigned(v, p.ZBits, p.Gamma1, y[r]);
+                Encode.BitUnpackSigned(v, p.ZBits, p.Gamma1, y[r]);
+            }
         }
-
-        CryptographicOperations.ZeroMemory(v);
+        finally
+        {
+            CryptographicOperations.ZeroMemory(v);
+        }
     }
 
     /// <summary>

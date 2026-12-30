@@ -9,6 +9,7 @@ internal sealed class MlDsa44Key : IDisposable
 {
     private static readonly MLDsaParams Parameters = MLDsaParams.MLDsa44;
     private readonly MLDsa _native;
+    [System.Diagnostics.DebuggerBrowsable(System.Diagnostics.DebuggerBrowsableState.Never)]
     private readonly byte[] _secret;
     private readonly byte[] _public;
     private readonly object _gate = new();
@@ -16,14 +17,19 @@ internal sealed class MlDsa44Key : IDisposable
 
     internal bool IsManaged => _native == null;
 
-    private static bool UseManaged =>
-        !MLDsa.IsSupported ||
-        (AppContext.TryGetSwitch("Solnet.Wallet.UseManagedMlDsa", out bool enabled) && enabled);
+    private static bool UseManaged(MlDsa44Provider provider) => provider switch
+    {
+        MlDsa44Provider.Automatic => !MLDsa.IsSupported,
+        MlDsa44Provider.Managed => true,
+        MlDsa44Provider.NativeOnly when MLDsa.IsSupported => false,
+        MlDsa44Provider.NativeOnly => throw new PlatformNotSupportedException("Native ML-DSA-44 is required."),
+        _ => throw new ArgumentOutOfRangeException(nameof(provider))
+    };
 
-    internal MlDsa44Key(ReadOnlySpan<byte> xi)
+    internal MlDsa44Key(MlDsa44Provider provider, ReadOnlySpan<byte> xi)
     {
         if (xi.Length != 32) throw new ArgumentException("Expected a 32-byte private seed.", nameof(xi));
-        if (!UseManaged)
+        if (!UseManaged(provider))
         {
             _native = MLDsa.ImportMLDsaPrivateSeed(MLDsaAlgorithm.MLDsa44, xi);
             return;
@@ -73,10 +79,10 @@ internal sealed class MlDsa44Key : IDisposable
         }
     }
 
-    internal static bool Verify(byte[] key, byte[] message, byte[] signature, byte[] address)
+    internal static bool Verify(byte[] key, byte[] message, byte[] signature, byte[] address, MlDsa44Provider provider)
     {
         ArgumentNullException.ThrowIfNull(message);
-        if (!UseManaged)
+        if (!UseManaged(provider))
         {
             using var verifier = MLDsa.ImportMLDsaPublicKey(MLDsaAlgorithm.MLDsa44, key);
             return verifier.VerifyData(message, signature, address);

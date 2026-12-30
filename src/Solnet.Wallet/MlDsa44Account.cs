@@ -28,6 +28,17 @@ public interface ITransactionSigner
     byte[] Sign(byte[] message);
 }
 
+/// <summary>Provider policy for a single ML-DSA-44 account or verification operation.</summary>
+public enum MlDsa44Provider
+{
+    /// <summary>Prefer native support and use managed code only when unavailable.</summary>
+    Automatic,
+    /// <summary>Require native support. Never fall back to the managed implementation.</summary>
+    NativeOnly,
+    /// <summary>Use the experimental managed implementation explicitly.</summary>
+    Managed
+}
+
 /// <summary>SIMD-0759 signer using native ML-DSA when available and managed ML-DSA otherwise.</summary>
 public sealed class MlDsa44Account : ITransactionSigner, IDisposable
 {
@@ -55,16 +66,24 @@ public sealed class MlDsa44Account : ITransactionSigner, IDisposable
 
     /// <summary>Derive from a secret 32-byte wallet seed. Defaults to the highest valid bump.</summary>
     public MlDsa44Account(ReadOnlySpan<byte> seed, byte? bump = null)
-        : this(ImportWalletSeed(seed), bump) { }
+        : this(MlDsa44Provider.Automatic, seed, bump) { }
+
+    /// <summary>Derive a wallet key with a fixed signing provider policy.</summary>
+    public MlDsa44Account(MlDsa44Provider provider, ReadOnlySpan<byte> seed, byte? bump = null)
+        : this(ImportWalletSeed(provider, seed), bump) { }
 
     /// <summary>Import an already derived FIPS 204 private seed (xi) without applying the wallet domain twice.</summary>
     public static MlDsa44Account FromPrivateSeed(ReadOnlySpan<byte> xi, byte? bump = null)
+        => FromPrivateSeed(MlDsa44Provider.Automatic, xi, bump);
+
+    /// <summary>Import a FIPS 204 private seed with a fixed signing provider policy.</summary>
+    public static MlDsa44Account FromPrivateSeed(MlDsa44Provider provider, ReadOnlySpan<byte> xi, byte? bump = null)
     {
         if (xi.Length != 32) throw new ArgumentException("Expected a 32-byte private seed.", nameof(xi));
-        return new MlDsa44Account(new MlDsa44Key(xi), bump);
+        return new MlDsa44Account(new MlDsa44Key(provider, xi), bump);
     }
 
-    private static MlDsa44Key ImportWalletSeed(ReadOnlySpan<byte> seed)
+    private static MlDsa44Key ImportWalletSeed(MlDsa44Provider provider, ReadOnlySpan<byte> seed)
     {
         if (seed.Length != 32) throw new ArgumentException("Expected a 32-byte seed.", nameof(seed));
         ReadOnlySpan<byte> domain = "solana-ml-dsa-44-key-derive-v1"u8;
@@ -75,7 +94,7 @@ public sealed class MlDsa44Account : ITransactionSigner, IDisposable
             domain.CopyTo(input);
             seed.CopyTo(input[domain.Length..]);
             SHA256.HashData(input, xi);
-            return new MlDsa44Key(xi);
+            return new MlDsa44Key(provider, xi);
         }
         finally
         {
@@ -123,10 +142,17 @@ public sealed class MlDsa44Account : ITransactionSigner, IDisposable
 
     /// <summary>Check the signer address binding and the FIPS 204 signature with address context.</summary>
     public static bool Verify(PublicKey address, byte[] key, byte bump, byte[] message, byte[] signature)
+        => Verify(address, key, bump, message, signature, MlDsa44Provider.Automatic);
+
+    /// <summary>Verify using the requested provider, with the address as signing context.</summary>
+    public static bool Verify(PublicKey address, byte[] key, byte bump, byte[] message, byte[] signature,
+        MlDsa44Provider provider)
     {
-        if (signature?.Length != SignatureLength || !TryDeriveAddress(key, bump, out var derived)
-            || derived.Key != address?.Key) return false;
-        return MlDsa44Key.Verify(key, message, signature, derived.KeyBytes);
+        if (signature?.Length != SignatureLength || key?.Length != KeyLength) return false;
+        // Use the same key bytes for address derivation and signature verification.
+        var publicKey = (byte[])key.Clone();
+        if (!TryDeriveAddress(publicKey, bump, out var derived) || derived.Key != address?.Key) return false;
+        return MlDsa44Key.Verify(publicKey, message, signature, derived.KeyBytes, provider);
     }
 
     /// <inheritdoc/>
