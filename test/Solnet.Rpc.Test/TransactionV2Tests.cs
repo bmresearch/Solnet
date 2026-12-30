@@ -45,7 +45,6 @@ public class TransactionV2Tests
     [TestMethod]
     public void VerifyPublishedWiresAndRejectForgeries()
     {
-        RequireProvider();
         var vectors = Vectors();
         Assert.AreEqual(10, vectors.Length);
         foreach (var v in vectors)
@@ -58,7 +57,6 @@ public class TransactionV2Tests
     [TestMethod]
     public void DerivePublishedSeedAddress()
     {
-        RequireProvider();
         var seed = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
         using var wallet = new MlDsa44Account(seed);
         Assert.AreEqual("BAwFLLhTTUFeGyrAGQmE9BFvyT3yRrabvfLXA8hZk3Kh", wallet.PublicKey.Key);
@@ -198,9 +196,26 @@ public class TransactionV2Tests
         Assert.AreEqual(strings[0], tx.SignatureData[0].GetString());
     }
 
-    private static void RequireProvider()
+    [TestMethod]
+    [DoNotParallelize]
+    public void ManagedProviderVerifiesPublishedVectorsAndRoundTripsMixedTransfers()
     {
-        if (!MlDsa44Account.IsSupported) Assert.Inconclusive("Native ML-DSA provider unavailable.");
+        const string option = "Solnet.Wallet.UseManagedMlDsa";
+        AppContext.TryGetSwitch(option, out bool previous);
+        AppContext.SetSwitch(option, true);
+        try
+        {
+            using var account = new MlDsa44Account(new byte[32]);
+            Assert.IsTrue(account.IsManaged);
+            foreach (var v in Vectors())
+                Assert.AreEqual(v[1] == "verify", Transaction.Deserialize(v[2]).VerifySignatures(), v[0]);
+            var ed = new Account();
+            var bytes = Transfer(account.PublicKey, ed.PublicKey).BuildV2(ed, account);
+            var tx = Transaction.Deserialize(bytes);
+            Assert.IsTrue(tx.VerifySignatures());
+            CollectionAssert.AreEqual(bytes, tx.Serialize());
+        }
+        finally { AppContext.SetSwitch(option, previous); }
     }
 
     [TestMethod]
@@ -222,7 +237,6 @@ public class TransactionV2Tests
     [TestMethod]
     public void VerifyIndependentEdgenetPayment()
     {
-        RequireProvider();
         Transaction tx = Transaction.Deserialize(Payment());
         Assert.IsTrue(tx.VerifySignatures());
         tx.Signatures[0].Signature[0] ^= 1;
@@ -250,7 +264,6 @@ public class TransactionV2Tests
     [DataRow(true)]
     public void MixedSignersFollowMessageOrder(bool pqPays)
     {
-        RequireProvider();
         using var pq = new MlDsa44Account(new byte[32]);
         Account ed = new();
         ITransactionSigner payer = pqPays ? pq : ed;
@@ -272,7 +285,6 @@ public class TransactionV2Tests
     [TestMethod]
     public void TwoMlDsaSignersRequireLargerClusterLimit()
     {
-        RequireProvider();
         using var payer = new MlDsa44Account(new byte[32]);
         using var source = new MlDsa44Account(Enumerable.Repeat((byte)1, 32).ToArray());
         var builder = Transfer(payer.PublicKey, source.PublicKey);
@@ -285,7 +297,6 @@ public class TransactionV2Tests
     [TestMethod]
     public void SeedAndContextBindSignaturesToOneAddress()
     {
-        RequireProvider();
         using var a = new MlDsa44Account(new byte[32]);
         byte other = Enumerable.Range(0, a.Bump).Select(x => (byte)x)
             .First(b => MlDsa44Account.TryDeriveAddress(a.SigningKey, b, out _));

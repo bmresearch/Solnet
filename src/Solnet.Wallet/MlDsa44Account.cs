@@ -1,4 +1,5 @@
 using System;
+using Solnet.Wallet.ManagedMlDsa;
 using System.Security.Cryptography;
 
 namespace Solnet.Wallet;
@@ -27,18 +28,22 @@ public interface ITransactionSigner
     byte[] Sign(byte[] message);
 }
 
-/// <summary>SIMD-0759 signer backed by the .NET platform ML-DSA provider.</summary>
+/// <summary>SIMD-0759 signer using native ML-DSA when available and managed ML-DSA otherwise.</summary>
 public sealed class MlDsa44Account : ITransactionSigner, IDisposable
 {
     /// <summary>Encoded verification key length in bytes.</summary>
     public const int KeyLength = 1312;
     /// <summary>Detached signature length in bytes.</summary>
     public const int SignatureLength = 2420;
-    private readonly MLDsa _key;
+    private readonly MlDsa44Key _key;
     private readonly byte[] _address;
 
-    /// <summary>Whether this runtime has a native ML-DSA provider.</summary>
-    public static bool IsSupported => MLDsa.IsSupported;
+    /// <summary>ML-DSA-44 is available through either the platform or managed implementation.</summary>
+    public static bool IsSupported => true;
+    /// <summary>Whether the operating system supports the .NET ML-DSA API.</summary>
+    public static bool IsNativeSupported => MLDsa.IsSupported;
+    /// <summary>Whether this account uses Solnet's managed fallback.</summary>
+    public bool IsManaged => _key.IsManaged;
     /// <inheritdoc/>
     public PublicKey PublicKey => new((byte[])_address.Clone());
     /// <inheritdoc/>
@@ -56,13 +61,12 @@ public sealed class MlDsa44Account : ITransactionSigner, IDisposable
     public static MlDsa44Account FromPrivateSeed(ReadOnlySpan<byte> xi, byte? bump = null)
     {
         if (xi.Length != 32) throw new ArgumentException("Expected a 32-byte private seed.", nameof(xi));
-        return new MlDsa44Account(MLDsa.ImportMLDsaPrivateSeed(MLDsaAlgorithm.MLDsa44, xi), bump);
+        return new MlDsa44Account(new MlDsa44Key(xi), bump);
     }
 
-    private static MLDsa ImportWalletSeed(ReadOnlySpan<byte> seed)
+    private static MlDsa44Key ImportWalletSeed(ReadOnlySpan<byte> seed)
     {
         if (seed.Length != 32) throw new ArgumentException("Expected a 32-byte seed.", nameof(seed));
-        if (!IsSupported) throw new PlatformNotSupportedException("ML-DSA requires a supported .NET platform provider.");
         ReadOnlySpan<byte> domain = "solana-ml-dsa-44-key-derive-v1"u8;
         Span<byte> input = stackalloc byte[domain.Length + 32];
         Span<byte> xi = stackalloc byte[32];
@@ -71,17 +75,16 @@ public sealed class MlDsa44Account : ITransactionSigner, IDisposable
             domain.CopyTo(input);
             seed.CopyTo(input[domain.Length..]);
             SHA256.HashData(input, xi);
-            return MLDsa.ImportMLDsaPrivateSeed(MLDsaAlgorithm.MLDsa44, xi);
+            return new MlDsa44Key(xi);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(input);
             CryptographicOperations.ZeroMemory(xi);
         }
-
     }
 
-    private MlDsa44Account(MLDsa privateKey, byte? bump)
+    private MlDsa44Account(MlDsa44Key privateKey, byte? bump)
     {
         _key = privateKey;
         try
@@ -123,9 +126,7 @@ public sealed class MlDsa44Account : ITransactionSigner, IDisposable
     {
         if (signature?.Length != SignatureLength || !TryDeriveAddress(key, bump, out var derived)
             || derived.Key != address?.Key) return false;
-        if (!IsSupported) throw new PlatformNotSupportedException("ML-DSA requires a supported .NET platform provider.");
-        using MLDsa verifier = MLDsa.ImportMLDsaPublicKey(MLDsaAlgorithm.MLDsa44, key);
-        return verifier.VerifyData(message, signature, derived.KeyBytes);
+        return MlDsa44Key.Verify(key, message, signature, derived.KeyBytes);
     }
 
     /// <inheritdoc/>

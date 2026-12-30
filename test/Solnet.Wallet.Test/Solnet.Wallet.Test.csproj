@@ -26,6 +26,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <None Update="Resources\MlDsa44Nist.json" CopyToOutputDirectory="PreserveNewest" />
       <None Update="Resources\Bip39Japanese.json">
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       </None>

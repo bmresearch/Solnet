@@ -79,9 +79,6 @@ Maintained by Bifrost <img src="https://avatars.githubusercontent.com/u/11955073
 On a cluster that supports [SIMD-0759](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0759-typed-transaction-signers.md), an ML-DSA-44 account can pay fees for a transfer signed by an Ed25519 account. This example assumes a protected 32-byte wallet seed, a funded source account, a recipient and a recent blockhash.
 
 ```csharp
-if (!MlDsa44Account.IsSupported)
-    throw new PlatformNotSupportedException("Native ML-DSA is unavailable.");
-
 using var payer = new MlDsa44Account(walletSeed);
 byte[] wire = new TransactionBuilder(TransactionVersion.V2)
     .SetFeePayer(payer.PublicKey)
@@ -92,7 +89,7 @@ byte[] wire = new TransactionBuilder(TransactionVersion.V2)
 bool verified = Transaction.Deserialize(wire).VerifySignatures();
 ```
 
-A mixed transfer finalized on [Solana’s experimental Edgenet](https://edgenet.solana.com/). The [TxV2 guide](docs/articles/transaction_v2.md) covers .NET 10 platform support, seed formats, cluster limits, offline signing and RPC retrieval. Wire decoding works without native ML-DSA support.
+A mixed transfer finalized on [Solana’s experimental Edgenet](https://edgenet.solana.com/). The [TxV2 guide](docs/articles/transaction_v2.md) covers .NET 10 platform support, seed formats, cluster limits, offline signing and RPC retrieval. Solnet uses .NET's native ML-DSA provider when available and falls back to an experimental managed C# implementation. The managed port has not been independently audited.
 
 ## Token-2022 extensions
 

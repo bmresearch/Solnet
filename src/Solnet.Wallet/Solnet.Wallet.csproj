@@ -24,6 +24,7 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>Solnet.Wallet.Test</_Parameter1>
     </AssemblyAttribute>
+    <None Update="ManagedMlDsa\LICENSE-MIT.txt" Pack="True" PackagePath="licenses/CryptoHives-MIT.txt" />
     <None Include="..\..\assets\icon.png">
       <Pack>True</Pack>
       <PackagePath>\</PackagePath>
