@@ -276,7 +276,7 @@ namespace Solnet.Rpc.Models
             /// </summary>
             public TransactionConfig TransactionConfig { get; set; }
 
-            // Number of bytes consumed by the V1 message parser, excluding signatures.
+            // Number of bytes consumed by the V1/V2 message parser, excluding signatures.
             internal int SerializedLength { get; private set; }
 
             /// <summary>
@@ -328,6 +328,11 @@ namespace Solnet.Rpc.Models
             /// <returns>A byte array corresponding to the serialized versioned message.</returns>
             public byte[] SerializeV1()
             {
+                if (Version == 2)
+                {
+                    ValidateV2();
+                    TransactionConfig ??= new();
+                }
                 MemoryStream buffer = new(GetV1Size());
 
                 TransactionConfigMask mask = CreateMask(TransactionConfig);
@@ -456,6 +461,7 @@ namespace Solnet.Rpc.Models
                     case 0:
                         return SerializeV0();
                     case 1:
+                    case 2:
                         return SerializeV1();
                     default:
                         throw new NotSupportedException($"Version {Version} is not supported for serialization.");
@@ -486,6 +492,8 @@ namespace Solnet.Rpc.Models
                         return DeserializeV0(data);
                     case 1:
                         return DeserializeV1(data);
+                    case 2:
+                        return DeserializeV2(data);
                     default:
                         throw new NotSupportedException($"Version {version} is not supported for deserialization.");
                 }
@@ -498,7 +506,46 @@ namespace Solnet.Rpc.Models
             /// <returns>A <see cref="VersionedMessage"/> object deserialized from the provided data.</returns>
             /// <exception cref="NotSupportedException"></exception>
             /// <exception cref="FormatException"></exception>
-            public static VersionedMessage DeserializeV1(ReadOnlySpan<byte> data)
+            public static VersionedMessage DeserializeV1(ReadOnlySpan<byte> data) => ReadMessage(data, 1);
+
+            /// <summary>Read a V2 message, leaving any trailing typed signatures to the transaction parser.</summary>
+            public static VersionedMessage DeserializeV2(ReadOnlySpan<byte> data)
+            {
+                try
+                {
+                    var message = ReadMessage(data, 2);
+                    message.ValidateV2();
+                    return message;
+                }
+                catch (Exception e) when (e is IndexOutOfRangeException or ArgumentOutOfRangeException)
+                {
+                    throw new FormatException("Truncated V2 message.", e);
+                }
+            }
+
+            private void ValidateV2()
+            {
+                if (TransactionConfig?.HeapSize is uint heap &&
+                    (heap < 32 * 1024 || heap > 256 * 1024 || heap % 1024 != 0))
+                    throw new FormatException("Invalid V2 heap size.");
+
+                if (GetV1Size() > VersionedTransaction.MaxSupportedV2Size ||
+                    Header.RequiredSignatures is 0 or > 12 ||
+                    Header.ReadOnlySignedAccounts >= Header.RequiredSignatures ||
+                    Header.RequiredSignatures + Header.ReadOnlyUnsignedAccounts > AccountKeys.Count ||
+                    AccountKeys.Count > 64 || Instructions.Count > 64 ||
+                    AccountKeys.Select(key => key.Key).Distinct().Count() != AccountKeys.Count ||
+                    AddressLookupTable?.Count > 0 || Encoders.Base58.DecodeData(RecentBlockhash).Length != 32)
+                    throw new FormatException("Invalid V2 message header or account list.");
+
+                foreach (var ix in Instructions)
+                    if (ix.ProgramIdIndex == 0 || ix.ProgramIdIndex >= AccountKeys.Count ||
+                        ix.KeyIndices.Length > byte.MaxValue || ix.Data.Length > ushort.MaxValue ||
+                        ix.KeyIndices.Any(index => index >= AccountKeys.Count))
+                        throw new FormatException("Invalid V2 instruction.");
+            }
+
+            private static VersionedMessage ReadMessage(ReadOnlySpan<byte> data, byte expectedVersion)
             {
                 int offset = 0;
 
@@ -507,9 +554,9 @@ namespace Solnet.Rpc.Models
                 byte version =
                     (byte)(prefix & VersionPrefixMask);
 
-                if (version != 1)
+                if (prefix != (0x80 | expectedVersion))
                     throw new NotSupportedException(
-                        $"Expected V1 message, got V{version}");
+                        $"Expected V{expectedVersion} message, got V{version}");
 
                 MessageHeader header = new()
                 {
@@ -666,7 +713,7 @@ namespace Solnet.Rpc.Models
 
                 return new VersionedMessage
                 {
-                    Version = 1,
+                    Version = version,
                     SerializedLength = offset,
                     Header = header,
                     TransactionConfig = config,
@@ -887,6 +934,15 @@ namespace Solnet.Rpc.Models
                 {
                     Version = 1;
                 }
+            }
+
+            /// <summary>
+            /// Message-first V2 format with no address lookup tables.
+            /// </summary>
+            public class MessageV2 : VersionedMessage
+            {
+                /// <summary>Create a V2 message.</summary>
+                public MessageV2() => Version = 2;
             }
 
             /// <summary>

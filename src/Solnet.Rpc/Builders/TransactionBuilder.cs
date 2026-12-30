@@ -40,6 +40,28 @@ namespace Solnet.Rpc.Builders
         /// The version of the transaction.
         /// </summary>
         private TransactionVersion _version;
+        private int _v2Limit = 4096;
+        private VersionedTransaction _signedV2;
+
+        /// <summary>Set the target cluster's V2 transaction byte limit (4096 by default).</summary>
+        public TransactionBuilder SetMaxV2TransactionSize(int bytes)
+        {
+            if (bytes is < 1 or > VersionedTransaction.MaxSupportedV2Size) throw new ArgumentOutOfRangeException(nameof(bytes));
+            _v2Limit = bytes;
+            return this;
+        }
+
+        /// <summary>Sign with Ed25519 and/or ML-DSA-44 accounts in any order.</summary>
+        public byte[] BuildV2(params ITransactionSigner[] signers)
+        {
+            if (_version != TransactionVersion.V2) throw new InvalidOperationException("Select TransactionVersion.V2.");
+            if (_signatures.Count != 0) throw new InvalidOperationException("Use Serialize for pre-signed slots.");
+            var tx = VersionedTransaction.Populate(VersionedMessage.DeserializeV2(CompileMessage()));
+            tx.MaxV2TransactionSize = _v2Limit;
+            byte[] result = tx.BuildV2(signers);
+            _signedV2 = tx;
+            return result;
+        }
 
         /// <summary>
         /// Default constructor that initializes the transaction builder.
@@ -48,7 +70,7 @@ namespace Solnet.Rpc.Builders
         public TransactionBuilder(TransactionVersion txVersion = TransactionVersion.Legacy)
         {
             _version = txVersion;
-            if(txVersion == TransactionVersion.V0 || txVersion == TransactionVersion.V1)
+            if (txVersion is TransactionVersion.V0 or TransactionVersion.V1 or TransactionVersion.V2)
                 _messageBuilder = new VersionedMessageBuilder { Version=(byte)_version};
             else
                 _messageBuilder = new MessageBuilder();
@@ -60,6 +82,19 @@ namespace Solnet.Rpc.Builders
         /// <returns>A byte array representing the serialized transaction.</returns>
         public byte[] Serialize()
         {
+            if (_version == TransactionVersion.V2)
+            {
+                var tx = VersionedTransaction.Populate(VersionedMessage.DeserializeV2(CompileMessage()),
+                    _signatures.Select(s => Encoders.Base58.DecodeData(s)).ToList());
+                tx.MaxV2TransactionSize = _v2Limit;
+                if (_signedV2 != null)
+                {
+                    if (!_signedV2.CompileMessage().SequenceEqual(tx.CompileMessage()))
+                        throw new InvalidOperationException("Transaction changed. Sign again before serializing.");
+                    tx.Signatures = _signedV2.Signatures;
+                }
+                return tx.Serialize();
+            }
             if (_version == TransactionVersion.V1)
                 return SerializeV1Transaction();
 
@@ -178,6 +213,7 @@ namespace Solnet.Rpc.Builders
         /// <param name="signature">The signature.</param>
         public TransactionBuilder AddSignature(string signature)
         {
+            if (_signedV2 != null) throw new InvalidOperationException("Use AddTypedSignature on the V2 transaction.");
             _signatures.Add(signature);
             return this;
         }
@@ -274,6 +310,7 @@ namespace Solnet.Rpc.Builders
         /// <returns>The serialized transaction.</returns>
         public byte[] Build(IList<Account> signers)
         {
+            if (_version == TransactionVersion.V2) return BuildV2(signers.Cast<ITransactionSigner>().ToArray());
             Sign(signers);
 
             return Serialize();

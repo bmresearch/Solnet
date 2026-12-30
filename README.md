@@ -37,6 +37,7 @@ Solnet is Solana's C# SDK designed to integrate seamlessly with the .NET ecosyst
 - Wallet and accounts (Phantom and solana-keygen compatible)
 - Keystore (Phantom and solana-keygen compatible)
 - Transaction decoding/encoding (base64 and wire format)
+- Experimental [TxV2 and typed signatures](docs/articles/transaction_v2.md) with Ed25519, ML-DSA-44 and mixed signers
 - Message decoding/encoding (base64 and wire format)
 - Instruction decompilation
 - TokenWallet object to send SPL tokens and JIT provisioning of [Associated Token Accounts](https://spl.solana.com/associated-token-account)
@@ -72,6 +73,26 @@ Maintained by Bifrost <img src="https://avatars.githubusercontent.com/u/11955073
 - [Moonshot](https://github.com/Bifrost-Technologies/Solnet.Moonshot)
 - [Pumpfun](https://github.com/Bifrost-Technologies/Solnet.Pumpfun)
 - [Ore](https://github.com/Bifrost-Technologies/Solnet.Ore)
+
+## TxV2 and typed signatures
+
+On a cluster that supports [SIMD-0759](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0759-typed-transaction-signers.md), an ML-DSA-44 account can pay fees for a transfer signed by an Ed25519 account. This example assumes a protected 32-byte wallet seed, a funded source account, a recipient and a recent blockhash.
+
+```csharp
+if (!MlDsa44Account.IsSupported)
+    throw new PlatformNotSupportedException("Native ML-DSA is unavailable.");
+
+using var payer = new MlDsa44Account(walletSeed);
+byte[] wire = new TransactionBuilder(TransactionVersion.V2)
+    .SetFeePayer(payer.PublicKey)
+    .SetRecentBlockHash(recentBlockhash)
+    .AddInstruction(SystemProgram.Transfer(source.PublicKey, recipient, 1))
+    .BuildV2(payer, source);
+
+bool verified = Transaction.Deserialize(wire).VerifySignatures();
+```
+
+A mixed transfer finalized on [Solana’s experimental Edgenet](https://edgenet.solana.com/). The [TxV2 guide](docs/articles/transaction_v2.md) covers .NET 10 platform support, seed formats, cluster limits, offline signing and RPC retrieval. Wire decoding works without native ML-DSA support.
 
 ## Token-2022 extensions
 

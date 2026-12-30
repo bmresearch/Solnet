@@ -60,6 +60,9 @@ namespace Solnet.Rpc.Builders
         {
             if (OriginalHeader == null || AccountKeys == null) return GetAccountKeys();
 
+            if (Version == 2 && FeePayer?.Key != AccountKeys[0].Key)
+                throw new FormatException("The V2 payer differs from the original signer. Rebuild the message.");
+
             // Compiled instruction indices and existing signatures refer to this exact order.
             List<AccountMeta> keys = new(AccountKeys.Count);
             for (int i = 0; i < AccountKeys.Count; i++)
@@ -99,7 +102,8 @@ namespace Solnet.Rpc.Builders
 
                 List<TransactionInstruction> newInstructions = new() { NonceInformation.Instruction };
 
-                newInstructions.AddRange(Instructions);
+                newInstructions.AddRange(Instructions.Where(ix =>
+                    Version != 2 || !ReferenceEquals(ix, NonceInformation.Instruction)));
 
                 Instructions = newInstructions;
             }
@@ -110,6 +114,7 @@ namespace Solnet.Rpc.Builders
                     return BuildV0();
 
                 case 1:
+                case 2:
                     return BuildV1();
 
                 default:
@@ -196,6 +201,8 @@ namespace Solnet.Rpc.Builders
             _messageHeader = new MessageHeader();
 
             List<AccountMeta> keysList = GetVersionedAccountKeys();
+            if (Version == 2 && (keysList.Count > 64 || AddressLookupTable?.Count > 0))
+                throw new FormatException("V2 supports up to 64 inline accounts and no lookup tables.");
 
             List<CompiledInstruction> compiledInstructions = new();
 
@@ -208,6 +215,21 @@ namespace Solnet.Rpc.Builders
                 if (instruction is VersionedTransactionInstruction vtx)
                 {
                     keyIndices = vtx.KeyIndices;
+                    if (Version == 2)
+                    {
+                        // V2 has no lookup tables. Every displayed key must match its signed index.
+                        if (keyIndices == null || keyIndices.Length != keyCount)
+                            throw new FormatException("Inconsistent V2 instruction account count.");
+                        for (int i = 0; i < keyCount; i++)
+                        {
+                            var key = instruction.Keys[i];
+                            int index = keyIndices[i];
+                            if (index >= keysList.Count || keysList[index].PublicKey != key.PublicKey ||
+                                (key.IsSigner && !keysList[index].IsSigner) ||
+                                (key.IsWritable && !keysList[index].IsWritable))
+                                throw new FormatException("V2 instruction accounts changed. Rebuild the message.");
+                        }
+                    }
                 }
                 else
                 {
@@ -253,12 +275,26 @@ namespace Solnet.Rpc.Builders
                 }
             }
 
-            VersionedMessage.MessageV1 message =
+            // SIMD-0385 treats omitted resource limits as zero. Preserve the exact
+            // mask for decoded messages, including explicit zero or missing values.
+            var config = TransactionConfig;
+            if (Version == 2 && OriginalHeader == null)
+            {
+                config = new TransactionConfig
+                {
+                    ComputeUnitLimit = config?.ComputeUnitLimit ?? 200_000,
+                    LoadedAccountsDataSizeLimit = config?.LoadedAccountsDataSizeLimit ?? 64 * 1024 * 1024,
+                    HeapSize = config?.HeapSize,
+                    PriorityFee = config?.PriorityFee
+                };
+            }
+
+            VersionedMessage message =
             new()
             {
-                Version = 1,
+                Version = Version,
                 Header = _messageHeader,
-                TransactionConfig = TransactionConfig,
+                TransactionConfig = config,
                 RecentBlockhash = RecentBlockHash,
                 AccountKeys = accountKeys,
                 Instructions = compiledInstructions

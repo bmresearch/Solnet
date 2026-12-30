@@ -155,7 +155,7 @@ namespace Solnet.Rpc
         /// <param name="commitment">The state commitment to consider when querying the ledger state.</param>
         /// <param name="transactionDetails">The level of transaction detail to return, see <see cref="TransactionDetailsFilterType"/>.</param>
         /// <param name="blockRewards">Whether to populate the <c>rewards</c> array, the default includes rewards.</param>
-        /// <param name="maxSupportedTransactionVersion">Max supported transaction version either LEGACY or 1</param>
+        /// <param name="maxSupportedTransactionVersion">Highest supported version. Pass 2 for typed transactions on compatible nodes.</param>
         /// <returns>Returns an object that wraps the result along with possible errors with the request.</returns>
         RequestResult<BlockInfo> GetBlock(ulong slot, Commitment commitment = Commitment.Finalized,
             TransactionDetailsFilterType transactionDetails = TransactionDetailsFilterType.Full, bool blockRewards = false, int maxSupportedTransactionVersion = 1);
@@ -867,7 +867,7 @@ namespace Solnet.Rpc
         /// </summary>
         /// <param name="signature">Transaction signature as base-58 encoded string.</param>
         /// <param name="commitment">The state commitment to consider when querying the ledger state.</param>
-        /// <param name="maxSupportedTransactionVersion">Max supported transaction version either LEGACY or 1</param>
+        /// <param name="maxSupportedTransactionVersion">Highest supported version. Pass 2 for typed transactions on compatible nodes.</param>
         /// <param name="encoding"></param>
         /// <returns>Returns a task that holds the asynchronous operation result and state.</returns>
         Task<RequestResult<TransactionMetaSlotInfo>> GetTransactionAsync(string signature,

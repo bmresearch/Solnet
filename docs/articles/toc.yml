@@ -4,5 +4,7 @@
   href: package_description.md
 - name: Hello World
   href: hello_world.md
+- name: TxV2 and typed signatures
+  href: transaction_v2.md
 - name: Token-2022 Extensions
   href: token_2022_extensions.md

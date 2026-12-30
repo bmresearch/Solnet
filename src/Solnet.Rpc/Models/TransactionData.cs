@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Solnet.Wallet;
+using Solnet.Wallet.Utilities;
 
 namespace Solnet.Rpc.Models
 {
@@ -24,8 +26,18 @@ namespace Solnet.Rpc.Models
     /// <summary>
     /// Represents the tuple transaction and metadata.
     /// </summary>
-    public class TransactionMetaInfo
+    public class TransactionMetaInfo : IJsonOnDeserialized
     {
+        // The version can appear after the transaction in getTransaction and getBlock.
+        void IJsonOnDeserialized.OnDeserialized()
+        {
+            if (Version is 2 && Transaction is TransactionInfo { Signatures: { } strings } tx)
+            {
+                if (strings.Length > 12) throw new JsonException("Too many V2 signatures.");
+                tx.TypedSignatures = Array.ConvertAll(strings, RpcTypedSignature.FromBase58);
+            }
+        }
+
         /// <summary>
         /// The transaction information.
         /// </summary>  
@@ -161,7 +173,35 @@ namespace Solnet.Rpc.Models
         /// <summary>
         /// The signatures of this transaction.
         /// </summary>
+        [JsonIgnore]
         public string[] Signatures { get; set; }
+
+        /// <summary>V2 RPC signature objects with hexadecimal signature and public key fields.</summary>
+        [JsonIgnore]
+        public RpcTypedSignature[] TypedSignatures { get; set; }
+
+        /// <summary>Preserve the original JSON representation across Agave versions.</summary>
+        [JsonPropertyName("signatures")]
+        public JsonElement SignatureData
+        {
+            get => Signatures == null && TypedSignatures != null
+                ? JsonSerializer.SerializeToElement(TypedSignatures)
+                : JsonSerializer.SerializeToElement(Signatures);
+            set
+            {
+                if (value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
+                    value[0].ValueKind == JsonValueKind.Object)
+                {
+                    TypedSignatures = value.Deserialize<RpcTypedSignature[]>();
+                    Signatures = null;
+                }
+                else
+                {
+                    Signatures = value.Deserialize<string[]>();
+                    TypedSignatures = null;
+                }
+            }
+        }
 
         /// <summary>
         /// The message contents of the transaction.
@@ -170,10 +210,62 @@ namespace Solnet.Rpc.Models
     }
 
     /// <summary>
-    /// Represents the contents of the trasaction.
+    /// Agave JSON representation of a typed signature.
+    /// </summary>
+    public sealed class RpcTypedSignature
+    {
+        // Edgenet 5.0.0-alpha.2 returns bare Ed25519 signatures and complete
+        // ML-DSA slots in Base58. Bound input before the Base58 conversion.
+        internal static RpcTypedSignature FromBase58(string encoded)
+        {
+            if (string.IsNullOrEmpty(encoded) || encoded.Length > 5100)
+                throw new JsonException("Invalid Base58 signature length.");
+            byte[] slot;
+            try { slot = Encoders.Base58.DecodeData(encoded); }
+            catch (FormatException e) { throw new JsonException("Invalid Base58 signature.", e); }
+
+            if (slot.Length == 64 || (slot.Length == 65 && slot[0] == (byte)SignatureScheme.Ed25519))
+                return new RpcTypedSignature
+                {
+                    Scheme = "ed25519",
+                    Signature = Convert.ToHexStringLower(slot.AsSpan()[^64..])
+                };
+
+            if (slot.Length != 2 + MlDsa44Account.KeyLength + MlDsa44Account.SignatureLength ||
+                slot[0] != (byte)SignatureScheme.MlDsa44)
+                throw new JsonException("Invalid typed signature.");
+            return new RpcTypedSignature
+            {
+                Scheme = "mlDsa44",
+                Bump = slot[1],
+                PublicKey = Convert.ToHexStringLower(slot.AsSpan(2, MlDsa44Account.KeyLength)),
+                Signature = Convert.ToHexStringLower(slot.AsSpan(2 + MlDsa44Account.KeyLength))
+            };
+        }
+
+        /// <summary>ed25519 or mlDsa44.</summary>
+        [JsonPropertyName("scheme")]
+        public string Scheme { get; set; }
+        /// <summary>Hexadecimal raw signature.</summary>
+        [JsonPropertyName("signature")]
+        public string Signature { get; set; }
+        /// <summary>Hexadecimal ML-DSA verification key.</summary>
+        [JsonPropertyName("publicKey"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string PublicKey { get; set; }
+        /// <summary>ML-DSA address bump.</summary>
+        [JsonPropertyName("bump"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public byte? Bump { get; set; }
+    }
+
+    /// <summary>
+    /// Represents the contents of the transaction.
     /// </summary>
     public class TransactionContentInfo
     {
+        /// <summary>Optional inline transaction configuration for V1 and V2.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public TransactionConfig TransactionConfig { get; set; }
+
         /// <summary>
         /// List of base-58 encoded public keys used by the transaction, including by the instructions and for signatures.
         /// </summary>

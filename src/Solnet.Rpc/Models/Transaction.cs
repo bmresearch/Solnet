@@ -23,6 +23,13 @@ namespace Solnet.Rpc.Models
         /// The signature created by the corresponding <see cref="PrivateKey"/> of this pair's <see cref="PublicKey"/>.
         /// </summary>
         public byte[] Signature { get; set; }
+
+        /// <summary>V2 signer scheme. Older formats always use Ed25519.</summary>
+        public SignatureScheme Scheme { get; set; }
+        /// <summary>Inline ML-DSA public key, absent for Ed25519.</summary>
+        public byte[] SigningKey { get; set; }
+        /// <summary>ML-DSA signer address bump.</summary>
+        public byte Bump { get; set; }
     }
 
     /// <summary>
@@ -111,7 +118,7 @@ namespace Solnet.Rpc.Models
         /// Verifies the signatures of a complete and signed transaction.
         /// </summary>
         /// <returns>true if they are valid, false otherwise.</returns>
-        public bool VerifySignatures() => VerifySignatures(CompileMessage());
+        public virtual bool VerifySignatures() => VerifySignatures(CompileMessage());
 
         /// <summary>
         /// Sign the transaction with the specified signers. Multiple signatures may be applied to a transaction.
@@ -370,7 +377,7 @@ namespace Solnet.Rpc.Models
         public static Transaction Deserialize(ReadOnlySpan<byte> data)
         {
             if (data.IsEmpty) throw new ArgumentException("Transaction data cannot be empty.", nameof(data));
-            if (data[0] == 0x81) return VersionedTransaction.Deserialize(data);
+            if (data[0] is 0x81 or 0x82) return VersionedTransaction.Deserialize(data);
 
             // Read number of signatures
             (int signaturesLength, int encodedLength) =

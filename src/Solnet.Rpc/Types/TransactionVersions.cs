@@ -22,6 +22,8 @@ namespace Solnet.Rpc.Types
         /// <summary>
         /// Represents the second version of transactions.
         /// </summary>
-        V1 = 1
+        V1 = 1,
+        /// <summary>SIMD-0759 typed signatures.</summary>
+        V2 = 2
     }
 }

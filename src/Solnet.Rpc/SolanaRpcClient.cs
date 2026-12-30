@@ -396,7 +396,7 @@ namespace Solnet.Rpc
         /// <inheritdoc cref="IRpcClient.GetTransaction"/>
         public RequestResult<TransactionMetaSlotInfo> GetTransaction(string signature,
             Commitment commitment = Commitment.Finalized, int maxSupportedTransactionVersion = 1, string encoding = "json")
-            => GetTransactionAsync(signature, commitment, maxSupportedTransactionVersion).Result;
+            => GetTransactionAsync(signature, commitment, maxSupportedTransactionVersion, encoding).Result;
 
 
         /// <inheritdoc cref="IRpcClient.GetBlockHeightAsync"/>
