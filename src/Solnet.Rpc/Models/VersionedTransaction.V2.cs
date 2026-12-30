@@ -64,20 +64,25 @@ public partial class VersionedTransaction
         int count = message.Header.RequiredSignatures;
         if (Signatures?.Count != count) throw new FormatException("Expected one signature per required signer.");
         var ordered = new SignaturePubKeyPair[count];
+        int size = message.SerializedLength;
         for (int i = 0; i < count; i++)
         {
             var pair = Signatures.Find(p => p?.PublicKey?.Key == message.AccountKeys[i].Key);
-            ValidateSlot(pair);
+            size += ValidateSlot(pair);
             ordered[i] = pair;
         }
-        CheckSize(message.SerializedLength + ordered.Sum(p => SlotSize(p.Scheme)), MaxV2TransactionSize);
+        CheckSize(size, MaxV2TransactionSize);
         return ordered;
     }
 
     private byte[] SerializeV2()
     {
         byte[] bytes = CompileMessage();
-        var slots = OrderedSlots(VersionedMessage.DeserializeV2(bytes));
+        return EncodeV2(bytes, OrderedSlots(VersionedMessage.DeserializeV2(bytes)));
+    }
+
+    private static byte[] EncodeV2(byte[] bytes, IEnumerable<SignaturePubKeyPair> slots)
+    {
         using MemoryStream buffer = new();
         buffer.Write(bytes);
         foreach (var pair in slots)
@@ -94,7 +99,10 @@ public partial class VersionedTransaction
     }
 
     /// <inheritdoc/>
-    public override bool VerifySignatures()
+    public override bool VerifySignatures() => VerifySignatures(MlDsa44Provider.Automatic);
+
+    /// <summary>Verify the transaction using the specified provider for ML-DSA slots.</summary>
+    public bool VerifySignatures(MlDsa44Provider provider)
     {
         if (Version != 2) return base.VerifySignatures();
         try
@@ -103,18 +111,17 @@ public partial class VersionedTransaction
             var message = VersionedMessage.DeserializeV2(bytes);
             var ordered = OrderedSlots(message);
             for (int i = 0; i < ordered.Length; i++)
-            {
-                var pair = ordered[i];
-                var address = message.AccountKeys[i];
-                bool valid = pair.Scheme == SignatureScheme.Ed25519
-                    ? address.Verify(bytes, pair.Signature)
-                    : MlDsa44Account.Verify(address, pair.SigningKey, pair.Bump, bytes, pair.Signature);
-                if (!valid) return false;
-            }
+                if (!VerifySlot(ordered[i], message.AccountKeys[i], bytes, provider)) return false;
             return true;
         }
         catch (FormatException) { return false; }
     }
+
+    private static bool VerifySlot(SignaturePubKeyPair slot, PublicKey address, byte[] bytes,
+        MlDsa44Provider provider = MlDsa44Provider.Automatic) =>
+        slot.Scheme == SignatureScheme.Ed25519
+            ? address.Verify(bytes, slot.Signature)
+            : MlDsa44Account.Verify(address, slot.SigningKey, slot.Bump, bytes, slot.Signature, provider);
 
     /// <summary>Add a detached V2 signature, or reserve a slot using a zero signature for partial signing.</summary>
     public void AddTypedSignature(SignaturePubKeyPair slot)
@@ -122,70 +129,132 @@ public partial class VersionedTransaction
         if (Version != 2) throw new InvalidOperationException("Typed signatures require V2.");
         ArgumentNullException.ThrowIfNull(slot);
         var message = VersionedMessage.DeserializeV2(CompileMessage());
-        if (!message.AccountKeys.Take(message.Header.RequiredSignatures).Any(k => k.Key == slot.PublicKey?.Key))
-            throw new ArgumentException("Not a required signer.", nameof(slot));
-        ValidateSlot(slot);
+        var address = message.AccountKeys.Take(message.Header.RequiredSignatures)
+            .FirstOrDefault(k => k.Key == slot.PublicKey?.Key)
+            ?? throw new ArgumentException("Not a required signer.", nameof(slot));
+        var copy = Snapshot(slot, address);
+        ValidateSlot(copy);
+        ValidateIdentity(copy);
         Signatures ??= new();
-        int index = Signatures.FindIndex(p => p.PublicKey.Key == slot.PublicKey.Key);
-        if (index < 0) Signatures.Add(slot);
-        else Signatures[index] = slot;
+        int index = Signatures.FindIndex(p => p.PublicKey.Key == address.Key);
+        if (index < 0) Signatures.Add(copy);
+        else Signatures[index] = copy;
     }
 
-    private static void ValidateSlot(SignaturePubKeyPair pair)
+    private static SignaturePubKeyPair Snapshot(SignaturePubKeyPair slot, PublicKey address) => new()
     {
-        if (pair == null || pair.Signature?.Length != (pair.Scheme == SignatureScheme.Ed25519 ? 64 : MlDsa44Account.SignatureLength)
-            || (pair.Scheme == SignatureScheme.MlDsa44 && pair.SigningKey?.Length != MlDsa44Account.KeyLength)
+        PublicKey = address,
+        Scheme = slot.Scheme,
+        Bump = slot.Bump,
+        SigningKey = slot.SigningKey?.ToArray(),
+        Signature = slot.Signature?.ToArray()
+    };
+
+    private static int ValidateSlot(SignaturePubKeyPair pair)
+    {
+        int size = ValidateMetadata(pair);
+        ValidateSignatureLength(pair);
+        return size;
+    }
+
+    private static void ValidateSignatureLength(SignaturePubKeyPair pair)
+    {
+        if (pair.Signature?.Length != (pair.Scheme == SignatureScheme.Ed25519 ? 64 : MlDsa44Account.SignatureLength))
+            throw new FormatException("Missing or malformed typed signature.");
+    }
+
+    private static int ValidateMetadata(SignaturePubKeyPair pair)
+    {
+        if (pair == null || (pair.Scheme == SignatureScheme.MlDsa44 && pair.SigningKey?.Length != MlDsa44Account.KeyLength)
             || (pair.Scheme == SignatureScheme.Ed25519 && (pair.SigningKey != null || pair.Bump != 0)))
             throw new FormatException("Missing or malformed typed signature.");
-        _ = SlotSize(pair.Scheme);
+        return SlotSize(pair.Scheme);
     }
 
-    /// <summary>Sign selected V2 slots, retaining signatures from other participants.</summary>
-    public void PartialSignV2(params ITransactionSigner[] signers)
+    private static void ValidateIdentity(SignaturePubKeyPair slot)
+    {
+        if (slot.Scheme == SignatureScheme.Ed25519)
+        {
+            if (!slot.PublicKey.IsOnCurve())
+                throw new FormatException("Invalid Ed25519 signer address or bump.");
+        }
+        else if (!MlDsa44Account.TryDeriveAddress(slot.SigningKey, slot.Bump, out var address)
+                 || address.Key != slot.PublicKey.Key)
+            throw new FormatException("ML-DSA verification key and bump do not match the required address.");
+    }
+
+    /// <summary>Sign selected V2 slots. Other slots must have valid signatures or zero placeholders.</summary>
+    public void PartialSignV2(params ITransactionSigner[] signers) => SignV2(signers, allowPlaceholders: true);
+
+    private byte[] SignV2(ITransactionSigner[] signers, bool allowPlaceholders)
     {
         if (Version != 2) throw new InvalidOperationException("Typed signatures require V2.");
         ArgumentNullException.ThrowIfNull(signers);
         byte[] bytes = CompileMessage();
         var message = VersionedMessage.DeserializeV2(bytes);
         var required = message.AccountKeys.Take(message.Header.RequiredSignatures).ToArray();
-        var pending = signers.ToDictionary(s => s.PublicKey.Key);
-        if (pending.Count == 0 || pending.Keys.Except(required.Select(k => k.Key)).Any())
-            throw new ArgumentException("Expected required V2 signers.", nameof(signers));
+        var pending = new Dictionary<string, ITransactionSigner>();
+        foreach (var signer in signers)
+        {
+            var key = signer?.PublicKey?.Key;
+            if (key == null || !required.Any(k => k.Key == key) || !pending.TryAdd(key, signer))
+                throw new ArgumentException("Each signer must match a distinct required V2 address.", nameof(signers));
+        }
+        if (pending.Count == 0) throw new ArgumentException("Expected at least one signer.", nameof(signers));
 
+        // Check every slot before invoking any wallet, including hardware and remote signers.
         var slots = new List<SignaturePubKeyPair>();
+        int size = bytes.Length;
         foreach (var address in required)
         {
+            SignaturePubKeyPair slot;
             if (pending.TryGetValue(address.Key, out var signer))
             {
-                slots.Add(new SignaturePubKeyPair
+                var scheme = signer.Scheme;
+                if (scheme == SignatureScheme.Ed25519 && !address.KeyBytes.AsSpan().SequenceEqual(signer.SigningKey))
+                    throw new FormatException("Ed25519 verification key does not match the required address.");
+                slot = new SignaturePubKeyPair
                 {
                     PublicKey = address,
-                    Scheme = signer.Scheme,
+                    Scheme = scheme,
                     Bump = signer.Bump,
-                    SigningKey = signer.Scheme == SignatureScheme.MlDsa44 ? signer.SigningKey : null
-                });
+                    SigningKey = scheme == SignatureScheme.MlDsa44 ? signer.SigningKey?.ToArray() : null
+                };
+                size += ValidateMetadata(slot);
+                ValidateIdentity(slot);
             }
             else
             {
-                slots.Add(Signatures?.Find(p => p.PublicKey.Key == address.Key)
-                    ?? throw new ArgumentException("Missing signer or existing signature slot.", nameof(signers)));
+                var existing = Signatures?.Find(p => p?.PublicKey?.Key == address.Key)
+                    ?? throw new ArgumentException("Missing signer or existing signature slot.", nameof(signers));
+                slot = Snapshot(existing, address);
+                size += ValidateSlot(slot);
+                bool placeholder = allowPlaceholders && slot.Signature.All(b => b == 0);
+                // ML-DSA verification already binds the key and bump to this address.
+                if (placeholder || slot.Scheme == SignatureScheme.Ed25519)
+                    ValidateIdentity(slot);
+                if (!placeholder && !VerifySlot(slot, address, bytes))
+                    throw new InvalidOperationException("Invalid existing V2 signature.");
             }
+            slots.Add(slot);
         }
-        CheckSize(bytes.Length + slots.Sum(p => SlotSize(p.Scheme)), MaxV2TransactionSize);
+        CheckSize(size, MaxV2TransactionSize);
         foreach (var slot in slots)
         {
-            if (pending.TryGetValue(slot.PublicKey.Key, out var signer))
-                slot.Signature = signer.Sign((byte[])bytes.Clone());
-            ValidateSlot(slot);
+            if (!pending.TryGetValue(slot.PublicKey.Key, out var signer)) continue;
+            slot.Signature = signer.Sign((byte[])bytes.Clone())?.ToArray();
+            ValidateSignatureLength(slot);
+            if (!VerifySlot(slot, slot.PublicKey, bytes))
+                throw new InvalidOperationException("Signer returned an invalid V2 signature.");
         }
+        if (Version != 2 || !bytes.AsSpan().SequenceEqual(CompileMessage()))
+            throw new InvalidOperationException("The transaction changed while signing.");
+        // Serialize the exact approved bytes before publishing any new slots.
+        var wire = allowPlaceholders ? null : EncodeV2(bytes, slots);
         Signatures = slots;
+        return wire;
     }
 
     /// <summary>Sign and serialize a V2 transaction, checking all signatures before returning.</summary>
-    public byte[] BuildV2(params ITransactionSigner[] signers)
-    {
-        PartialSignV2(signers);
-        if (!VerifySignatures()) throw new InvalidOperationException("Invalid V2 signature.");
-        return SerializeV2();
-    }
+    public byte[] BuildV2(params ITransactionSigner[] signers) => SignV2(signers, allowPlaceholders: false);
 }

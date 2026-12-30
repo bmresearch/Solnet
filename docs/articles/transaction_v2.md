@@ -10,9 +10,21 @@ The [finalized test transfer](https://explorer.solana.com/tx/906deb3829d863ea540
 
 ## Platform support
 
-Solnet uses [Microsoft's .NET 10 MLDsa API](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.mldsa?view=net-10.0). Check `MlDsa44Account.IsSupported` at runtime. Provider availability varies by Windows build and by the installed OpenSSL version on Linux (3.5 or later). See [Microsoft's platform matrix](https://learn.microsoft.com/en-us/dotnet/standard/security/cross-platform-cryptography#ml-dsa).
+Solnet uses [Microsoft's .NET 10 MLDsa API](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.mldsa?view=net-10.0) when the runtime reports native support. Otherwise, Solnet uses a managed C# implementation of ML-DSA-44 and SHAKE. Both paths derive the same account from the same seed and bump, use the address as the signing context and verify each other's signatures. Signing uses fresh randomness, so signature bytes can differ.
 
-Without a provider you can still read and reserialize V2 transactions, derive addresses from public keys and verify Ed25519-only transactions. Native ML-DSA operations throw `PlatformNotSupportedException` on unsupported systems. No automatic signature scheme substitution occurs.
+- `MlDsa44Account.IsSupported` includes the managed implementation and now returns true even on systems without native ML-DSA.
+- `MlDsa44Account.IsNativeSupported` reports the platform capability. See [Microsoft's platform matrix](https://learn.microsoft.com/en-us/dotnet/standard/security/cross-platform-cryptography#ml-dsa).
+- `account.IsManaged` identifies the implementation selected when that account was created. Invalid signatures and errors from the native provider never trigger a retry with another implementation.
+
+Choose the signing provider when creating each account. The original constructor uses `MlDsa44Provider.Automatic`. Use `NativeOnly` to require platform support or `Managed` to exercise the managed path explicitly.
+
+```csharp
+using var payer = new MlDsa44Account(MlDsa44Provider.NativeOnly, walletSeed);
+```
+
+`NativeOnly` throws `PlatformNotSupportedException` if the runtime lacks native support. The same policy can be passed first to `FromPrivateSeed`. For independent verification, use `tx.VerifySignatures(MlDsa44Provider.NativeOnly)` on a `VersionedTransaction`. The signing provider is fixed for the lifetime of the key. There is no process-wide override.
+
+Solnet maintains the [source port](../../src/Solnet.Wallet/ManagedMlDsa/README.md) in the wallet project under the original MIT license. Signing takes place locally. **The managed port is experimental and has not been independently audited.** Interoperability tests do not establish side-channel resistance, FIPS module certification or support for every .NET target. The Edgenet transfer above used the native provider.
 
 ## Build a mixed transaction
 
@@ -29,9 +41,6 @@ using Solnet.Wallet;
 static byte[] BuildTransfer(ReadOnlySpan<byte> walletSeed, Account source,
     PublicKey recipient, string recentBlockhash)
 {
-    if (!MlDsa44Account.IsSupported)
-        throw new PlatformNotSupportedException("Native ML-DSA is unavailable.");
-
     using var payer = new MlDsa44Account(walletSeed);
     return new TransactionBuilder(TransactionVersion.V2)
         .SetFeePayer(payer.PublicKey)
@@ -90,6 +99,10 @@ byte[] roundTrip = tx.Serialize();
 
 For an offline workflow, populate a transaction from `Message.VersionedMessage.Deserialize(builder.CompileMessage())` using `VersionedTransaction.Populate`. Set `MaxV2TransactionSize` if needed. Reserve each absent signer's slot with `AddTypedSignature` using its address and a zero-filled signature of the correct length. ML-DSA slots also require the scheme, public verification key and bump. Then call `PartialSignV2` with the available signers. Each participant can deserialize the result and replace their own slot. Verify all signatures before submission.
 
+Treat a signer reference as permission to sign. Keep it in a trusted component and expose only public addresses to code that prepares transactions. A C# access modifier cannot isolate untrusted code in the same process. For that requirement, use a separate signing service or hardware wallet that enforces its own approval policy.
+
+Review the full message, including payer, recipients, amounts, programs and fee settings, before signing. `BuildV2` and `PartialSignV2` check signer metadata and retained signatures before requesting signatures. Only partial signing accepts all-zero placeholders. Invalid results or a changed message prevent Solnet from saving the new signatures. These checks cannot undo an external wallet operation. Keep transactions exclusive to one caller during signing.
+
 External signers can implement `ITransactionSigner`. Sign the entire message including the version byte. ML-DSA-44 uses pure FIPS 204 with the signer's 32-byte Solana address as context. Solnet checks the supplied key and bump against the message address during verification.
 
 ## RPC
@@ -111,4 +124,6 @@ For JSON responses, read `TransactionInfo.TypedSignatures` for V2 and `Transacti
 
 ## Interoperability tests
 
-Run `dotnet test test/Solnet.Rpc.Test -c Release --filter FullyQualifiedName~TransactionV2Tests`. The suite uses a [public Edgenet payment](https://solpq.xyz/payment.json) and offline copies of the four V2 [SolPQ wires](https://github.com/vardekxyz/solana-pq-readiness/blob/c2724b0164418bfb1b5e7f719fa12c0b1a269bce/compat/wires.json) and six [verification vectors](https://github.com/vardekxyz/solana-pq-readiness/blob/c2724b0164418bfb1b5e7f719fa12c0b1a269bce/compat/pq-vectors.json). Native-provider tests report inconclusive when ML-DSA is unavailable. The decoding and byte-for-byte round-trip tests run independently.
+Run `dotnet test test/Solnet.Rpc.Test -c Release --filter FullyQualifiedName~TransactionV2Tests`. The suite uses a [public Edgenet payment](https://solpq.xyz/payment.json) and offline copies of the four V2 [SolPQ wires](https://github.com/vardekxyz/solana-pq-readiness/blob/c2724b0164418bfb1b5e7f719fa12c0b1a269bce/compat/wires.json) and six [verification vectors](https://github.com/vardekxyz/solana-pq-readiness/blob/c2724b0164418bfb1b5e7f719fa12c0b1a269bce/compat/pq-vectors.json). These tests also force the managed provider for the external vectors and a mixed-signer transfer.
+
+Run `dotnet test test/Solnet.Wallet.Test -c Release --filter FullyQualifiedName~ManagedMlDsa44Tests` to check 70 [NIST ACVP cases](https://github.com/usnistgov/ACVP-Server/tree/3adf0837732eab0f801b387692b2db2166687208/gen-val/json-files) covering key generation, deterministic and randomized signing, and verification. When native ML-DSA is available, the tests compare keys and verify signatures in both directions.

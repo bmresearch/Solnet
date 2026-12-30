@@ -37,7 +37,7 @@ Solnet is Solana's C# SDK designed to integrate seamlessly with the .NET ecosyst
 - Wallet and accounts (Phantom and solana-keygen compatible)
 - Keystore (Phantom and solana-keygen compatible)
 - Transaction decoding/encoding (base64 and wire format)
-- Experimental [TxV2 and typed signatures](docs/articles/transaction_v2.md) with Ed25519, ML-DSA-44 and mixed signers
+- Experimental [TxV2 and typed signatures](#txv2-and-typed-signatures) with Ed25519, ML-DSA-44 and mixed signers
 - Message decoding/encoding (base64 and wire format)
 - Instruction decompilation
 - TokenWallet object to send SPL tokens and JIT provisioning of [Associated Token Accounts](https://spl.solana.com/associated-token-account)
@@ -53,7 +53,7 @@ Solnet is Solana's C# SDK designed to integrate seamlessly with the .NET ecosyst
       - Address Lookup Table Program
       - Memo Program
       - Token Program
-      - Token-2022 Program: transfer fees, transfer hooks, permanent delegates, metadata pointers, default account states, non-transferable tokens, and confidential-transfer instructions
+      - [Token-2022 Program](#token-2022-extensions)
       - Token Swap Program
       - Associated Token Account Program
       - Name Service Program
@@ -73,52 +73,6 @@ Maintained by Bifrost <img src="https://avatars.githubusercontent.com/u/11955073
 - [Moonshot](https://github.com/Bifrost-Technologies/Solnet.Moonshot)
 - [Pumpfun](https://github.com/Bifrost-Technologies/Solnet.Pumpfun)
 - [Ore](https://github.com/Bifrost-Technologies/Solnet.Ore)
-
-## TxV2 and typed signatures
-
-On a cluster that supports [SIMD-0759](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0759-typed-transaction-signers.md), an ML-DSA-44 account can pay fees for a transfer signed by an Ed25519 account. This example assumes a protected 32-byte wallet seed, a funded source account, a recipient and a recent blockhash.
-
-```csharp
-if (!MlDsa44Account.IsSupported)
-    throw new PlatformNotSupportedException("Native ML-DSA is unavailable.");
-
-using var payer = new MlDsa44Account(walletSeed);
-byte[] wire = new TransactionBuilder(TransactionVersion.V2)
-    .SetFeePayer(payer.PublicKey)
-    .SetRecentBlockHash(recentBlockhash)
-    .AddInstruction(SystemProgram.Transfer(source.PublicKey, recipient, 1))
-    .BuildV2(payer, source);
-
-bool verified = Transaction.Deserialize(wire).VerifySignatures();
-```
-
-A mixed transfer finalized on [Solana’s experimental Edgenet](https://edgenet.solana.com/). The [TxV2 guide](docs/articles/transaction_v2.md) covers .NET 10 platform support, seed formats, cluster limits, offline signing and RPC retrieval. Wire decoding works without native ML-DSA support.
-
-## Token-2022 extensions
-
-`Token2022Program` includes extension initialization and management, fee-aware transfers and fee collection, transfers with resolved hook accounts, and confidential account configuration, deposits, transfers, withdrawals, and fee collection. It also provides allocation helpers for supported fixed-size extensions.
-
-Use `Token2022Mint.Deserialize` and `Token2022Account.Deserialize` from `Solnet.Programs.Models.Token2022` to read the base account state and TLV extension data. Transfer-fee models calculate capped, rounded fees using integer arithmetic and select the active fee by epoch.
-
-```csharp
-var extensions = new[]
-{
-    Token2022ExtensionType.TransferFeeConfig,
-    Token2022ExtensionType.PermanentDelegate
-};
-int mintSpace = Token2022Program.GetMintAccountDataSize(extensions);
-
-// After allocating mintSpace bytes to Token2022Program.ProgramIdKey,
-// initialize extensions BEFORE InitializeMint2, in the same transaction.
-var feeConfig = Token2022Program.InitializeTransferFeeConfig(
-    mint, feeAuthority, withdrawAuthority, basisPoints: 100, maximumFee: 1_000_000);
-var delegateConfig = Token2022Program.InitializePermanentDelegate(mint, delegateAuthority);
-var initializeMint = Token2022Program.InitializeMint2(mint, 6, mintAuthority);
-```
-
-Confidential-transfer builders accept encrypted balances and proof references through `ConfidentialProofLocation`. `ZkElGamalProofProgram` submits caller-generated proofs, optionally persists proof contexts, and closes context accounts. **Encryption, decryption, and zero-knowledge proof generation are external inputs**, supplied through Solana's proof SDK or an equivalent compatible integration. Transfer-hook extra accounts must likewise be resolved for the hook program and supplied in its required order.
-
-See the [Token-2022 extension guide](docs/articles/token_2022_extensions.md) for complete setup examples, supported APIs, multisig behavior, state decoding, and proof integration. The example explorer also includes `Token2022ExtensionsExample`.
 
 ## Requirements
 - .NET 10 SDK for the current source tree
@@ -391,6 +345,30 @@ var tx = new TransactionBuilder()
     .Build(new List<Account>{ ownerAccount, newAccount });
 ```
 
+### Token-2022 extensions
+
+To create a mint with a transfer fee and a permanent delegate, calculate the space for both extensions before allocating the mint account. Initialize both extensions before `InitializeMint2` in the same transaction.
+
+```csharp
+var extensions = new[]
+{
+    Token2022ExtensionType.TransferFeeConfig,
+    Token2022ExtensionType.PermanentDelegate
+};
+int mintSpace = Token2022Program.GetMintAccountDataSize(extensions);
+
+// After allocating mintSpace bytes to Token2022Program.ProgramIdKey,
+// initialize extensions BEFORE InitializeMint2, in the same transaction.
+var feeConfig = Token2022Program.InitializeTransferFeeConfig(
+    mint, feeAuthority, withdrawAuthority, basisPoints: 100, maximumFee: 1_000_000);
+var delegateConfig = Token2022Program.InitializePermanentDelegate(mint, delegateAuthority);
+var initializeMint = Token2022Program.InitializeMint2(mint, 6, mintAuthority);
+```
+
+Use `Token2022Mint.Deserialize` and `Token2022Account.Deserialize` to read the base state and extension data. For transfer hooks, supply the extra accounts in the order the hook program requires. Confidential transfers require externally generated proofs and encrypted balances.
+
+See the [Token-2022 extension guide](docs/articles/token_2022_extensions.md) for fee calculations, multisig, transfer hooks and proof integration, or run `Token2022ExtensionsExample` in the example explorer.
+
 ### Transaction and Message decoding
 ```csharp
 var tx = Transaction.Deserialize(txData);
@@ -580,6 +558,25 @@ Console.WriteLine("Deserialize Tx ComputeUnitLimit:" + _tx.TransactionConfig.Com
 Console.WriteLine("Deserialize Tx PriorityFee:" + _tx.TransactionConfig.PriorityFee!.Value);
 Console.WriteLine("Deserialize Msg Version:" + _msg.Version);
 ```
+
+### TxV2 and typed signatures
+
+On a cluster that supports [SIMD-0759](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0759-typed-transaction-signers.md), an ML-DSA-44 account can pay fees for a transfer signed by an Ed25519 account. This example assumes a protected 32-byte wallet seed, a funded source account, a recipient and a recent blockhash.
+
+```csharp
+using var payer = new MlDsa44Account(walletSeed);
+byte[] wire = new TransactionBuilder(TransactionVersion.V2)
+    .SetFeePayer(payer.PublicKey)
+    .SetRecentBlockHash(recentBlockhash)
+    .AddInstruction(SystemProgram.Transfer(source.PublicKey, recipient, 1))
+    .BuildV2(payer, source);
+
+bool verified = Transaction.Deserialize(wire).VerifySignatures();
+```
+
+Solnet uses native .NET ML-DSA when available. The managed fallback is experimental and has not been independently audited. Use `MlDsa44Provider.NativeOnly` to require native signing.
+
+A mixed transfer finalized on [Solana’s experimental Edgenet](https://edgenet.solana.com/). See the [TxV2 guide](docs/articles/transaction_v2.md) for platform support, seed formats, cluster limits, offline signing and RPC retrieval.
 
 ### Instruction decoding
 ```csharp
