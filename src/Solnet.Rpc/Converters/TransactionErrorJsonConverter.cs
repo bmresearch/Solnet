@@ -27,7 +27,8 @@ namespace Solnet.Rpc.Converters
             {
                 var enumValue = reader.GetString();
 
-                Enum.TryParse(enumValue, ignoreCase: false, out TransactionErrorType errorType);
+                if (!Enum.TryParse(enumValue, ignoreCase: false, out TransactionErrorType errorType))
+                    errorType = TransactionErrorType.Unknown;
                 err.Type = errorType;
                 return err;
             }
@@ -48,7 +49,8 @@ namespace Solnet.Rpc.Converters
             {
                 {
                     var enumValue = reader.GetString();
-                    Enum.TryParse(enumValue, ignoreCase: false, out TransactionErrorType errorType);
+                    if (!Enum.TryParse(enumValue, ignoreCase: false, out TransactionErrorType errorType))
+                        errorType = TransactionErrorType.Unknown;
                     err.Type = errorType;
                 }
 

@@ -151,6 +151,10 @@ namespace Solnet.Rpc.Models
         /// <summary>
         /// Transaction results in an account without insufficient funds for rent
         /// </summary>
-        InsufficientFundsForRent
+        InsufficientFundsForRent,
+        /// <summary>The transaction exceeded its loaded account data budget.</summary>
+        MaxLoadedAccountsDataSizeExceeded,
+        /// <summary>The RPC node returned an unrecognized transaction error.</summary>
+        Unknown
     }
 }

@@ -10,8 +10,12 @@ namespace Solnet.Wallet
     /// Implements account functionality.
     /// </summary>
     [DebuggerDisplay("PubKey = {ToString()}")]
-    public class Account
+    public class Account : ITransactionSigner
     {
+        SignatureScheme ITransactionSigner.Scheme => SignatureScheme.Ed25519;
+        byte ITransactionSigner.Bump => 0;
+        byte[] ITransactionSigner.SigningKey => PublicKey.KeyBytes;
+
         /// <summary>
         /// The private key.
         /// </summary>

@@ -28,6 +28,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="Resources\TxV2Vectors.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Resources\TxV2Payment.base64" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Resources\Http\Accounts\GetAccountInfoConfirmedRequest.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

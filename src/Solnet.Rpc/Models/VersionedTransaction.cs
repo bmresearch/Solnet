@@ -11,7 +11,7 @@ namespace Solnet.Rpc.Models
     /// <summary>
     /// Represents a Transaction in Solana.
     /// </summary>
-    public class VersionedTransaction : Transaction
+    public partial class VersionedTransaction : Transaction
     {
         private MessageHeader _originalHeader;
 
@@ -68,8 +68,10 @@ namespace Solnet.Rpc.Models
         {
             return Version switch
             {
+                2 => SerializeV2(),
                 1 => SerializeV1(),
-                _ => SerializeV0()
+                0 => SerializeV0(),
+                _ => throw new NotSupportedException($"Unknown transaction version {Version}.")
             };
         }
 
@@ -155,6 +157,8 @@ namespace Solnet.Rpc.Models
 
             if (signatures != null)
             {
+                if (message.Version == 2 && signatures.Count > message.Header.RequiredSignatures)
+                    throw new FormatException("Too many V2 signatures.");
                 for (int i = 0; i < signatures.Count; i++)
                 {
                     tx.Signatures.Add(new SignaturePubKeyPair
@@ -186,7 +190,7 @@ namespace Solnet.Rpc.Models
                     ProgramId = message.AccountKeys[compiledInstruction.ProgramIdIndex],
                     Data = compiledInstruction.Data
                 };
-                if (i == 0 && accounts.Any(a => a.PublicKey == "SysvarRecentB1ockHashes11111111111111111111"))
+                if (message.Version != 2 && i == 0 && accounts.Any(a => a.PublicKey == "SysvarRecentB1ockHashes11111111111111111111"))
                 {
                     tx.NonceInformation = new NonceInformation { Instruction = instruction, Nonce = tx.RecentBlockHash };
                     continue;
@@ -207,6 +211,8 @@ namespace Solnet.Rpc.Models
         {
             if (data.Length == 0)
                 throw new ArgumentException(nameof(data));
+
+            if (data[0] == 0x82) return DeserializeV2(data);
 
             // V1 transaction starts with 0x81
             if (data[0] == 0x81)
